@@ -13,7 +13,9 @@ pipeline {
 
   stages {
     stage('Checkout') {
-      steps { checkout scm }
+      steps {
+        checkout scm
+      }
     }
 
     stage('Build') {
@@ -47,14 +49,21 @@ pipeline {
         sh 'docker build -t "$IMAGE_NAME:$IMAGE_TAG" -t "$IMAGE_NAME:latest" .'
       }
     }
+
+    stage('Deploy') {
+      steps {
+        sh 'APP_PORT=3002 docker compose -p freshmart-jenkins-deploy up -d --build'
+        sh 'docker compose -p freshmart-jenkins-deploy ps'
+      }
+    }
   }
 
   post {
     success {
-      echo 'FreshMart CI pipeline completed successfully'
+      echo 'FreshMart CI/CD pipeline completed successfully'
     }
     failure {
-      echo 'FreshMart CI pipeline failed'
+      echo 'FreshMart CI/CD pipeline failed'
     }
   }
 }

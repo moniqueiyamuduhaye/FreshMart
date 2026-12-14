@@ -21,7 +21,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${APP_PORT:-3000}:3000"
     environment:
       DB_HOST: database
       DB_PORT: 5432
@@ -35,3 +35,4 @@ services:
 
 volumes:
   postgres-data:
+

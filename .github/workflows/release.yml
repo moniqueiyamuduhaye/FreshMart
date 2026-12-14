@@ -1,11 +1,9 @@
-name: FreshMart CI and Release
+name: FreshMart Release
 
 on:
   push:
     branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
 
 permissions:
   contents: write
@@ -30,6 +28,10 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high
       - uses: semgrep/semgrep-action@v1

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FreshMart POS</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">F</span><strong>FreshMart</strong></div>
+    <nav><button class="nav-item active">Point of Sale</button><button class="nav-item">Inventory</button><button class="nav-item">Daily Report</button></nav>
+  </aside>
+  <main>
+    <header><div><p class="eyebrow">KIGALI OPERATIONS</p><h1>Point of Sale</h1></div><div class="branch-select"><label for="branch">Branch</label><select id="branch"><option>Kigali CBD</option><option>Nyamirambo</option><option>Remera</option></select></div></header>
+    <section class="workspace">
+      <div class="catalog"><div class="section-title"><h2>Available products</h2><span id="count">0 items</span></div><div id="products" class="product-grid"></div></div>
+      <aside class="cart"><div class="section-title"><h2>Current sale</h2><button id="clear" class="icon-button" title="Clear sale">Clear</button></div><div id="cartItems" class="cart-items"><p class="empty">No items selected</p></div><div class="cart-footer"><div class="total-row"><span>Total</span><strong id="total">RWF 0</strong></div><button id="checkout" class="checkout">Complete sale</button></div></aside>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>

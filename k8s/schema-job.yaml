@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: freshmart-schema
+  namespace: freshmart
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: schema
+          image: postgres:16-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              until pg_isready -h postgres -U freshmart; do sleep 2; done;
+              PGPASSWORD="$DB_PASSWORD" psql -h postgres -U freshmart -d freshmart -f /schema/schema.sql
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: freshmart-db
+                  key: postgres-password
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+      volumes:
+        - name: schema
+          configMap:
+            name: freshmart-schema

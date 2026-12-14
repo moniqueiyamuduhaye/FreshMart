@@ -1,0 +1,6 @@
+apiVersion: v2
+name: freshmart
+description: FreshMart supermarket POS, API and PostgreSQL database
+version: 1.0.0
+appVersion: "1.0.0"
+type: application

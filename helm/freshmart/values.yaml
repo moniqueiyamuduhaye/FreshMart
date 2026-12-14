@@ -1,0 +1,18 @@
+replicaCount: 2
+
+image:
+  repository: freshmart
+  tag: local
+  pullPolicy: IfNotPresent
+
+service:
+  type: NodePort
+  port: 80
+  nodePort: 30080
+
+postgres:
+  image: postgres:16-alpine
+  database: freshmart
+  username: freshmart
+  password: freshmart
+  storage: 1Gi

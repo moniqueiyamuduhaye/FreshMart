@@ -29,7 +29,9 @@ pipeline {
         sh 'npm run test:integration'
       }
       post {
-        always { junit allowEmptyResults: true, testResults: 'test-results/*.xml' }
+        always {
+          junit allowEmptyResults: true, testResults: 'test-results/*.xml'
+        }
       }
     }
 
@@ -45,17 +47,14 @@ pipeline {
         sh 'docker build -t "$IMAGE_NAME:$IMAGE_TAG" -t "$IMAGE_NAME:latest" .'
       }
     }
-
-    stage('Deploy') {
-      when { branch 'main' }
-      steps {
-        sh 'docker compose up -d --build'
-      }
-    }
   }
 
   post {
-    success { echo 'FreshMart pipeline completed successfully' }
-    failure { echo 'FreshMart pipeline failed; deployment was not completed' }
+    success {
+      echo 'FreshMart CI pipeline completed successfully'
+    }
+    failure {
+      echo 'FreshMart CI pipeline failed'
+    }
   }
 }

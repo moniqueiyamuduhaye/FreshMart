@@ -1,5 +1,8 @@
 node_modules/
+venv/
+.venv/
 coverage/
 .env
 *.log
 .DS_Store
+test-results/

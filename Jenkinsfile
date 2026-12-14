@@ -1,3 +1,4 @@
+
 pipeline {
   agent any
 
@@ -18,7 +19,7 @@ pipeline {
       }
     }
 
-    stage('Build') {
+    stage('Install Dependencies and Lint') {
       steps {
         sh 'npm ci'
         sh 'npm run lint'
@@ -27,26 +28,67 @@ pipeline {
 
     stage('Unit and Integration Tests') {
       steps {
-        sh 'npm run test:unit'
-        sh 'npm run test:integration'
+        sh 'mkdir -p test-results'
+
+        sh '''
+          node --test \
+            --test-reporter=junit \
+            --test-reporter-destination=test-results/unit.xml \
+            tests/unit.test.js
+        '''
+
+        sh '''
+          node --test \
+            --test-reporter=junit \
+            --test-reporter-destination=test-results/integration.xml \
+            tests/integration.test.js
+        '''
       }
+
       post {
         always {
-          junit allowEmptyResults: true, testResults: 'test-results/*.xml'
+          junit allowEmptyResults: true,
+                testResults: 'test-results/*.xml'
         }
       }
     }
 
-    stage('SAST') {
+    stage('SAST - Security Scan') {
       steps {
         sh 'npm audit --audit-level=high'
-        sh 'docker run --rm -v "$PWD:/src" returntocorp/semgrep semgrep --config=auto --error /src'
+
+        sh '''
+          set -eu
+
+          WORKSPACE_RELATIVE="${WORKSPACE#/var/jenkins_home}"
+
+          docker run --rm \
+            -v jenkins_home:/jenkins_home \
+            -w "/jenkins_home${WORKSPACE_RELATIVE}" \
+            semgrep/semgrep \
+            semgrep scan \
+              --config auto \
+              --json \
+              --output semgrep-report.json \
+              --error .
+        '''
+      }
+
+      post {
+        always {
+          archiveArtifacts artifacts: 'semgrep-report.json',
+                           allowEmptyArchive: true
+        }
       }
     }
 
     stage('Build Container') {
       steps {
-        sh 'docker build -t "$IMAGE_NAME:$IMAGE_TAG" -t "$IMAGE_NAME:latest" .'
+        sh '''
+          docker build \
+            -t "$IMAGE_NAME:$IMAGE_TAG" \
+            -t "$IMAGE_NAME:latest" .
+        '''
       }
     }
 
@@ -62,6 +104,7 @@ pipeline {
     success {
       echo 'FreshMart CI/CD pipeline completed successfully'
     }
+
     failure {
       echo 'FreshMart CI/CD pipeline failed'
     }

@@ -6,8 +6,8 @@ Audit date: 2026-12-14
 
 | Task | Status | Evidence / remaining work |
 |---|---|---|
-| 1. Docker build and run | NOT VERIFIED | Dockerfile exists. Build and runtime HTTP/database tests are pending. |
-| 2. Docker Compose | PARTIAL | Compose syntax resolves correctly. Runtime startup, health checks, persistence, and API tests are pending. |
+| 1. Docker build and run | COMPLETE | Dockerfile built successfully as `freshmart:local`; a runtime container passed `/api/health` with PostgreSQL connectivity. |
+| 2. Docker Compose | COMPLETE | Compose configuration is valid; app/database containers are healthy, API endpoints and 5 seeded products are verified. |
 | 3. Jenkins build stage | PARTIAL | Jenkinsfile contains build/lint stages, but it has not been connected to Jenkins or executed. |
 | 4. Pipeline tests | PARTIAL | Unit and integration test commands pass locally: 5/5 tests. Integration tests use mocks. Jenkins JUnit XML reporting is not configured. |
 | 5. SAST | PARTIAL | npm audit and Semgrep configuration exist, but no real scan report is recorded. npm audit reported 0 vulnerabilities locally. |
@@ -62,7 +62,36 @@ Audit date: 2026-12-14
 - 2026-12-14: npm dependency installation passed.
 - 2026-12-14: lint passed.
 - 2026-12-14: all 5 unit/integration tests passed locally.
+- 2026-12-14: `docker build -t freshmart:local .` passed.
+- 2026-12-14: a temporary `freshmart:local` container passed `GET /api/health` while attached to the Compose network.
+- 2026-12-14: Compose `GET /api/health` returned HTTP 200; `GET /api/products` returned 5 seeded products.
+- 2026-12-14: Compose PostgreSQL returned 5 products and accepted `freshmart` authentication.
+- 2026-12-14: diagnosed the Node watcher error as a credential mismatch against the Windows PostgreSQL 14 service on localhost:5432, not the Compose database.
+
+## Exact Resolution for the Node Watcher
+
+Keep `npm run dev` stopped while using Docker Compose. The Compose app is already the correct runtime for this database configuration.
+
+```powershell
+# In the terminal running npm run dev, press Ctrl+C
+docker compose up --build -d
+docker compose ps
+Invoke-RestMethod -Uri 'http://localhost:3000/api/health'
+```
+
+For direct local Node development, configure the Node process for the Windows PostgreSQL instance explicitly:
+
+```powershell
+$env:DB_HOST='localhost'
+$env:DB_PORT='5432'
+$env:DB_NAME='freshmart'
+$env:DB_USER='freshmart'
+$env:DB_PASSWORD='<the-password-configured-for-the-Windows-freshmart-role>'
+npm run dev
+```
+
+Do not use `freshmart` as the password unless that Windows role was created with that password. Docker Compose credentials are separate from the Windows PostgreSQL credentials.
 
 ## Next Action
 
-Begin Task 1: inspect Docker runtime availability, build `freshmart:local`, run the container, and verify `/api/health` and `/api/products`.
+Begin Task 3: inspect Jenkins availability and execute the Build stage in a real Jenkins job.

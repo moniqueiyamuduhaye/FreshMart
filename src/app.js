@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const path = require('path');
 const session = require('express-session');
 const PgSession = require('connect-pg-simple')(session);
@@ -11,7 +11,7 @@ function httpError(message, status) {
   return error;
 }
 
-function createApp(pool) {
+function createApp(pool, options = {}) {
   const app = express();
   const sessionSecret = process.env.SESSION_SECRET;
 
@@ -42,7 +42,7 @@ function createApp(pool) {
 
   app.use(session({
     name: 'freshmart.sid',
-    store: new PgSession({ pool, tableName: 'user_sessions', createTableIfMissing: true }),
+    store: options.sessionStore || new PgSession({ pool, tableName: 'user_sessions', createTableIfMissing: true }),
     secret: sessionSecret,
     resave: false,
     saveUninitialized: false,

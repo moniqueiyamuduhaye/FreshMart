@@ -30,19 +30,21 @@ pipeline {
       steps {
         sh 'mkdir -p test-results'
 
-        sh '''
-          node --test \
-            --test-reporter=junit \
-            --test-reporter-destination=test-results/unit.xml \
-            tests/unit.test.js
-        '''
+        withEnv(['SESSION_SECRET=freshmart-ci-test-only-secret-2026-not-for-production']) {
+          sh '''
+            node --test \
+              --test-reporter=junit \
+              --test-reporter-destination=test-results/unit.xml \
+              tests/unit.test.js
+          '''
 
-        sh '''
-          node --test \
-            --test-reporter=junit \
-            --test-reporter-destination=test-results/integration.xml \
-            tests/integration.test.js
-        '''
+          sh '''
+            node --test \
+              --test-reporter=junit \
+              --test-reporter-destination=test-results/integration.xml \
+              tests/integration.test.js
+          '''
+        }
       }
 
       post {

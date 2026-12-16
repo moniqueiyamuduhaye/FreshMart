@@ -64,6 +64,19 @@ pipeline {
 
           WORKSPACE_RELATIVE="${WORKSPACE#/var/jenkins_home}"
 
+          echo "Rendering Helm templates..."
+
+          docker run --rm \
+            -v jenkins_home:/jenkins_home \
+            -w "/jenkins_home${WORKSPACE_RELATIVE}" \
+            alpine/helm:3.17.3 \
+            template freshmart ./helm/freshmart \
+            > rendered-helm.yaml
+
+          test -s rendered-helm.yaml
+
+          echo "Scanning source code and rendered Kubernetes manifests..."
+
           docker run --rm \
             -v jenkins_home:/jenkins_home \
             -w "/jenkins_home${WORKSPACE_RELATIVE}" \
@@ -72,13 +85,18 @@ pipeline {
               --config auto \
               --json \
               --output semgrep-report.json \
-              --error .
+              --error \
+              --exclude 'helm/freshmart/templates/**' \
+              --exclude 'semgrep-report.json' \
+              .
+
+          echo "Semgrep scan completed."
         '''
       }
 
       post {
         always {
-          archiveArtifacts artifacts: 'semgrep-report.json',
+          archiveArtifacts artifacts: 'semgrep-report.json,rendered-helm.yaml',
                            allowEmptyArchive: true
         }
       }

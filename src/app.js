@@ -1,6 +1,9 @@
-﻿
 const express = require('express');
 const path = require('path');
+const session = require('express-session');
+const PgSession = require('connect-pg-simple')(session);
+const rateLimit = require('express-rate-limit');
+const { authenticateUser, requireAuth } = require('./auth');
 
 function httpError(message, status) {
   const error = new Error(message);
@@ -9,14 +12,127 @@ function httpError(message, status) {
 }
 
 function createApp(pool) {
-  // CSRF protection is not applicable to the current stateless API:
-  // no cookie-based authentication or session middleware is configured.
-  // Reassess if cookie-based authentication is introduced.
-  // nosemgrep: javascript.express.security.audit.express-check-csurf-middleware-usage.express-check-csurf-middleware-usage
   const app = express();
+  const sessionSecret = process.env.SESSION_SECRET;
 
-  app.use(express.json());
+  if (!sessionSecret || sessionSecret.length < 32) {
+    throw new Error('SESSION_SECRET must be configured with at least 32 characters');
+  }
+
+  app.use(express.json({ limit: '1mb' }));
   app.use(express.static(path.join(__dirname, '..', 'public')));
+
+  // Reject cross-origin state-changing browser requests.
+  app.use((req, res, next) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+    const origin = req.get('origin');
+    if (!origin) return next();
+    try {
+      const originUrl = new URL(origin);
+      const forwardedProto = req.get('x-forwarded-proto');
+      const requestProto = forwardedProto ? forwardedProto.split(',')[0].trim() : req.protocol;
+      if (originUrl.host !== req.get('host') || originUrl.protocol !== `${requestProto}:`) {
+        return res.status(403).json({ error: 'Invalid request origin' });
+      }
+      next();
+    } catch (_error) {
+      return res.status(403).json({ error: 'Invalid request origin' });
+    }
+  });
+
+  app.use(session({
+    name: 'freshmart.sid',
+    store: new PgSession({ pool, tableName: 'user_sessions', createTableIfMissing: true }),
+    secret: sessionSecret,
+    resave: false,
+    saveUninitialized: false,
+    rolling: true,
+    cookie: {
+      httpOnly: true,
+      secure: process.env.COOKIE_SECURE === 'true',
+      sameSite: 'strict',
+      maxAge: 8 * 60 * 60 * 1000
+    }
+  }));
+
+  const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many login attempts. Please try again later.' }
+  });
+
+  app.post('/api/auth/login', loginLimiter, async (req, res, next) => {
+    try {
+      const { username, password } = req.body || {};
+      if (typeof username !== 'string' || typeof password !== 'string' ||
+          !username.trim() || !password || password.length > 200) {
+        return res.status(400).json({ error: 'Username and password are required' });
+      }
+      const user = await authenticateUser(pool, username.trim(), password);
+      if (!user) return res.status(401).json({ error: 'Invalid username or password' });
+
+      req.session.regenerate(error => {
+        if (error) return next(error);
+        req.session.user = user;
+        req.session.save(saveError => {
+          if (saveError) return next(saveError);
+          res.json({ user });
+        });
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    if (!req.session || !req.session.user) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    res.json({ user: req.session.user });
+  });
+
+  app.post('/api/auth/logout', (req, res, next) => {
+    if (!req.session) return res.json({ message: 'Logged out' });
+    req.session.destroy(error => {
+      if (error) return next(error);
+      res.clearCookie('freshmart.sid', {
+        httpOnly: true,
+        secure: process.env.COOKIE_SECURE === 'true',
+        sameSite: 'strict'
+      });
+      res.json({ message: 'Logged out successfully' });
+    });
+  });
+
+  // Protect every API route except health and authentication.
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/auth/')) return next();
+    requireAuth(req, res, next);
+  });
+
+  // Enforce role permissions centrally.
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/auth/')) return next();
+    const role = req.session.user.role;
+    const method = req.method;
+    const route = req.path;
+
+    const adminOnly =
+      route.startsWith('/reports') ||
+      route.startsWith('/inventory') ||
+      route.startsWith('/suppliers') ||
+      route.startsWith('/supplier-orders') ||
+      (route.startsWith('/products') && method !== 'GET') ||
+      (route === '/products' && req.query.includeArchived === 'true') ||
+      (/^\/customers\/\d+\/points$/.test(route));
+
+    if (adminOnly && role !== 'admin') {
+      return res.status(403).json({ error: 'You do not have permission to perform this action' });
+    }
+    next();
+  });
 
   // Health check
   app.get('/api/health', async (_req, res) => {
@@ -63,12 +179,19 @@ function createApp(pool) {
     }
   });
 
-  // Products
-  app.get('/api/products', async (_req, res, next) => {
+  // Products - full CRUD with safe archiving
+  app.get('/api/products', async (req, res, next) => {
     try {
+      const includeArchived = req.query.includeArchived === 'true';
+
       const result = await pool.query(
-        'SELECT id, sku, name, category, price, stock FROM products ORDER BY name'
+        `SELECT id, sku, name, category, price, stock, is_active
+         FROM products
+         WHERE ($1::boolean = TRUE OR is_active = TRUE)
+         ORDER BY name`,
+        [includeArchived]
       );
+
       res.json(result.rows);
     } catch (error) {
       next(error);
@@ -79,19 +202,23 @@ function createApp(pool) {
     try {
       const { sku, name, category, price, stock } = req.body;
 
-      if (!sku || !name || !category ||
-          !Number.isFinite(Number(price)) || Number(price) < 0 ||
-          !Number.isInteger(Number(stock)) || Number(stock) < 0) {
-        return res.status(400).json({
-          error: 'Enter valid product details'
-        });
+      if (
+        typeof sku !== 'string' || !sku.trim() || sku.trim().length > 40 ||
+        typeof name !== 'string' || !name.trim() || name.trim().length > 100 ||
+        typeof category !== 'string' || !category.trim() || category.trim().length > 60 ||
+        price === undefined || price === null || price === '' ||
+        !Number.isFinite(Number(price)) || Number(price) < 0 ||
+        stock === undefined || stock === null || stock === '' ||
+        !Number.isInteger(Number(stock)) || Number(stock) < 0
+      ) {
+        return res.status(400).json({ error: 'Enter valid product details' });
       }
 
       const result = await pool.query(
         `INSERT INTO products (sku, name, category, price, stock)
          VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, sku, name, category, price, stock`,
-        [sku, name, category, price, stock]
+         RETURNING id, sku, name, category, price, stock, is_active`,
+        [sku.trim(), name.trim(), category.trim(), Number(price), Number(stock)]
       );
 
       res.status(201).json(result.rows[0]);
@@ -105,23 +232,75 @@ function createApp(pool) {
 
   app.patch('/api/products/:id', async (req, res, next) => {
     try {
-      const { name, category, price, stock } = req.body;
+      const id = Number(req.params.id);
+
+      if (!Number.isInteger(id) || id < 1) {
+        return res.status(400).json({ error: 'Invalid product ID' });
+      }
+
+      const allowedFields = {
+        sku: 'sku',
+        name: 'name',
+        category: 'category',
+        price: 'price',
+        stock: 'stock',
+        is_active: 'is_active'
+      };
+
+      const fields = Object.keys(req.body);
+
+      if (fields.length === 0 || fields.some(field => !allowedFields[field])) {
+        return res.status(400).json({ error: 'Provide valid product fields to update' });
+      }
+
+      const updates = [];
+      const values = [];
+
+      for (const field of fields) {
+        let value = req.body[field];
+
+        if (['sku', 'name', 'category'].includes(field)) {
+          const limits = { sku: 40, name: 100, category: 60 };
+
+          if (typeof value !== 'string' || !value.trim() || value.trim().length > limits[field]) {
+            return res.status(400).json({ error: `Invalid ${field}` });
+          }
+
+          value = value.trim();
+        }
+
+        if (field === 'price') {
+          if (value === null || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0) {
+            return res.status(400).json({ error: 'Price must be a non-negative number' });
+          }
+
+          value = Number(value);
+        }
+
+        if (field === 'stock') {
+          if (value === null || value === '' || !Number.isInteger(Number(value)) || Number(value) < 0) {
+            return res.status(400).json({ error: 'Stock must be a non-negative integer' });
+          }
+
+          value = Number(value);
+        }
+
+        if (field === 'is_active' && typeof value !== 'boolean') {
+          return res.status(400).json({ error: 'is_active must be true or false' });
+        }
+
+        values.push(value);
+        updates.push(`${allowedFields[field]} = $${values.length}`);
+      }
+
+      values.push(id);
 
       const result = await pool.query(
         `UPDATE products
-         SET name = COALESCE($1, name),
-             category = COALESCE($2, category),
-             price = COALESCE($3, price),
-             stock = COALESCE($4, stock)
-         WHERE id = $5
-         RETURNING id, sku, name, category, price, stock`,
-        [
-          name ?? null,
-          category ?? null,
-          price ?? null,
-          stock ?? null,
-          req.params.id
-        ]
+         SET ${updates.join(', ')}
+         WHERE id = $${values.length}
+         RETURNING id, sku, name, category, price, stock, is_active`,
+        values
       );
 
       if (!result.rows.length) {
@@ -130,20 +309,53 @@ function createApp(pool) {
 
       res.json(result.rows[0]);
     } catch (error) {
+      if (error.code === '23505') {
+        return res.status(409).json({ error: 'SKU already exists' });
+      }
       next(error);
     }
   });
 
-  // Complete a POS sale and automatically award loyalty points
+  // Archive instead of permanently deleting historical products
+  app.delete('/api/products/:id', async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+
+      if (!Number.isInteger(id) || id < 1) {
+        return res.status(400).json({ error: 'Invalid product ID' });
+      }
+
+      const result = await pool.query(
+        `UPDATE products
+         SET is_active = FALSE
+         WHERE id = $1
+         RETURNING id, sku, name, category, price, stock, is_active`,
+        [id]
+      );
+
+      if (!result.rows.length) {
+        return res.status(404).json({ error: 'Product not found' });
+      }
+
+      res.json({
+        message: 'Product archived successfully',
+        product: result.rows[0]
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+    // Complete a POS sale and automatically award loyalty points
   app.post('/api/sales', async (req, res, next) => {
     let client;
 
     try {
-      const { branch, cashier, items, customerId } = req.body;
+      const { branch, items, customerId } = req.body;
+      const cashier = req.session.user.username;
 
-      if (!branch || !cashier || !Array.isArray(items) || items.length === 0) {
+      if (!branch || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({
-          error: 'branch, cashier and items are required'
+          error: 'branch and items are required'
         });
       }
 
@@ -445,8 +657,7 @@ function createApp(pool) {
       next(error);
     }
   });
-
-  app.post('/api/suppliers', async (req, res, next) => {
+    app.post('/api/suppliers', async (req, res, next) => {
     try {
       const { name, phone, email, address } = req.body;
 
@@ -716,8 +927,8 @@ function createApp(pool) {
   // Error handler
   app.use((error, _req, res, _next) => {
     console.error(error);
-    res.status(500).json({
-      error: 'Internal server error'
+    res.status(error.status || 500).json({
+      error: error.status ? error.message : 'Internal server error'
     });
   });
 

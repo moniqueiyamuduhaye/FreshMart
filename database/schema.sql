@@ -76,3 +76,16 @@ SELECT 'Fresh Foods Supplier', '+250788000001', 'supplier@freshfoods.example', '
 WHERE NOT EXISTS (
   SELECT 1 FROM suppliers WHERE name = 'Fresh Foods Supplier'
 );
+
+ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- User accounts for FreshMart authentication
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  username VARCHAR(50) UNIQUE NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('admin', 'cashier')),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+

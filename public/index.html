@@ -19,22 +19,28 @@
       </div>
 
       <div class="nav-label">MAIN MENU</div>
+
       <nav class="navigation">
         <button class="nav-item active" data-page="dashboard">
           <span>▦</span> Dashboard
         </button>
+
         <button class="nav-item" data-page="reports">
           <span>▤</span> Reports
         </button>
+
         <button class="nav-item" data-page="pos">
           <span>▣</span> Point of Sale
         </button>
+
         <button class="nav-item" data-page="inventory">
           <span>▧</span> Inventory
         </button>
+
         <button class="nav-item" data-page="orders">
           <span>🚚</span> Supplier Orders
         </button>
+
         <button class="nav-item" data-page="customers">
           <span>♙</span> Loyalty Customers
         </button>
@@ -52,8 +58,11 @@
         <div>
           <p class="eyebrow">FRESHMART MANAGEMENT</p>
           <h1 id="pageTitle">Dashboard</h1>
-          <p id="pageSubtitle">Overview of your supermarket operations</p>
+          <p id="pageSubtitle">
+            Overview of your supermarket operations
+          </p>
         </div>
+
         <div class="topbar-right">
           <div class="branch-select">
             <label for="branch">Branch</label>
@@ -63,18 +72,30 @@
               <option>Remera</option>
             </select>
           </div>
+
           <div class="user-profile">
-            <span class="avatar">C</span>
+            <span class="avatar" id="userAvatar">U</span>
+
             <div>
-              <strong>Cashier 1</strong>
-              <small>Administrator</small>
+              <strong id="loggedInUsername">User</strong>
+              <small id="loggedInRole">Role</small>
             </div>
+
+            <button
+              id="logoutButton"
+              class="logout-button"
+              type="button"
+            >
+              Logout
+            </button>
           </div>
         </div>
       </header>
 
       <section id="pageContent" class="page-content">
-        <div class="loading">Loading FreshMart dashboard...</div>
+        <div class="loading">
+          Loading FreshMart dashboard...
+        </div>
       </section>
 
       <footer class="page-footer">
@@ -84,6 +105,7 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
+
   <script src="app.js"></script>
 </body>
 </html>

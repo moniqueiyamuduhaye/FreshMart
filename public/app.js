@@ -4,6 +4,7 @@ const title = document.getElementById('pageTitle');
 const subtitle = document.getElementById('pageSubtitle');
 
 let currentPage = 'dashboard';
+let currentUser = null;
 let products = [];
 let customers = [];
 let suppliers = [];
@@ -22,6 +23,7 @@ const pageInfo = {
 async function api(url, options = {}) {
   const response = await fetch(url, {
     ...options,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       ...(options.headers || {})
@@ -31,7 +33,11 @@ async function api(url, options = {}) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.error || data.message || `Request failed: ${response.status}`);
+    const error = new Error(
+      data.error || data.message || `Request failed: ${response.status}`
+    );
+    error.status = response.status;
+    throw error;
   }
 
   return data;
@@ -87,8 +93,164 @@ function stat(label, value, icon, note = '') {
     </div>`;
 }
 
+// AUTHENTICATION AND ROLE MANAGEMENT
+
+function updateUserProfile() {
+  const username = document.getElementById('loggedInUsername');
+  const role = document.getElementById('loggedInRole');
+  const avatar = document.getElementById('userAvatar');
+
+  if (username) username.textContent = currentUser?.username || 'User';
+  if (role) role.textContent = currentUser?.role || '';
+
+  if (avatar) {
+    avatar.textContent = currentUser?.username
+      ? currentUser.username.charAt(0).toUpperCase()
+      : 'U';
+  }
+}
+
+function applyRolePermissions() {
+  const isAdmin = currentUser?.role === 'admin';
+  const cashierPages = ['dashboard', 'pos', 'customers'];
+
+  document.querySelectorAll('.nav-item').forEach(button => {
+    const page = button.dataset.page;
+    button.hidden = !isAdmin && !cashierPages.includes(page);
+  });
+
+  const logoutButton = document.getElementById('logoutButton');
+  if (logoutButton) logoutButton.hidden = false;
+
+  updateUserProfile();
+}
+
+function renderLogin(errorMessage = '') {
+  currentUser = null;
+  cart = [];
+  lastReceipt = null;
+
+  document.querySelectorAll('.nav-item').forEach(button => {
+    button.hidden = true;
+    button.classList.remove('active');
+  });
+
+  const username = document.getElementById('loggedInUsername');
+  const role = document.getElementById('loggedInRole');
+  const avatar = document.getElementById('userAvatar');
+  const logoutButton = document.getElementById('logoutButton');
+
+  if (username) username.textContent = 'Not logged in';
+  if (role) role.textContent = '';
+  if (avatar) avatar.textContent = 'U';
+  if (logoutButton) logoutButton.hidden = true;
+
+  title.textContent = 'Login';
+  subtitle.textContent = 'Sign in to FreshMart Management System';
+
+  content.innerHTML = `
+    <div class="panel" style="max-width:450px;margin:50px auto;padding:30px;">
+      <div class="panel-heading">
+        <div>
+          <h2>Welcome to FreshMart</h2>
+          <p>Enter your account details to continue.</p>
+        </div>
+      </div>
+
+      ${errorMessage ? `<div class="alert">${escapeHTML(errorMessage)}</div>` : ''}
+
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginUsername">Username</label>
+          <input id="loginUsername" name="username"
+            autocomplete="username" required autofocus>
+        </div>
+
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" name="password" type="password"
+            autocomplete="current-password" required>
+        </div>
+
+        <div class="form-actions">
+          <button class="primary-btn" id="loginButton" type="submit">Sign In</button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+async function login(username, password) {
+  const result = await api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password })
+  });
+
+  currentUser = result.user;
+
+  if (!currentUser) {
+    throw new Error('Login response did not contain a user account.');
+  }
+
+  applyRolePermissions();
+  toast(`Welcome, ${currentUser.username}.`);
+  setPage('dashboard');
+}
+
+async function logout() {
+  try {
+    await api('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+
+    currentUser = null;
+    cart = [];
+    lastReceipt = null;
+
+    renderLogin();
+    toast('You have been logged out.');
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function initializeApp() {
+  try {
+    const result = await api('/api/auth/me');
+    currentUser = result.user;
+
+    if (!currentUser) {
+      renderLogin();
+      return;
+    }
+
+    applyRolePermissions();
+    setPage('dashboard');
+  } catch (error) {
+    if (error.status === 401) {
+      renderLogin();
+      return;
+    }
+
+    renderLogin('Unable to connect to FreshMart. Please try again.');
+  }
+}
+
+document.getElementById('logoutButton')?.addEventListener('click', logout);
+
+// NAVIGATION
+
 function setPage(page) {
   if (!pageInfo[page]) return;
+  if (!currentUser) return;
+
+  const cashierPages = ['dashboard', 'pos', 'customers'];
+
+  if (currentUser.role === 'cashier' && !cashierPages.includes(page)) {
+    toast('You do not have permission to access this page.');
+    return;
+  }
 
   currentPage = page;
   title.textContent = pageInfo[page][0];
@@ -112,20 +274,31 @@ async function renderPage() {
     if (currentPage === 'orders') await renderOrders();
     if (currentPage === 'customers') await renderCustomers();
   } catch (error) {
+    if (error.status === 401) {
+      renderLogin('Your session has expired. Please sign in again.');
+      return;
+    }
+
     showError(error);
   }
 }
 
 // DASHBOARD
+
 async function renderDashboard() {
   const data = await api('/api/dashboard');
   const recent = data.recentSales || data.recent_sales || [];
-  const lowStock = await api('/api/inventory/low-stock');
+
+  const lowStock = currentUser?.role === 'admin'
+    ? await api('/api/inventory/low-stock')
+    : [];
 
   const revenue = data.revenue ?? data.totalRevenue ?? 0;
   const transactions = data.transactions ?? data.transactionCount ?? 0;
+
   const average = data.averageBasket ?? data.average_basket ??
     (transactions ? Number(revenue) / Number(transactions) : 0);
+
   const lowCount = data.lowStock ?? data.lowStockCount ?? lowStock.length;
 
   content.innerHTML = `
@@ -139,9 +312,16 @@ async function renderDashboard() {
     <div class="content-grid">
       <section class="panel">
         <div class="panel-heading">
-          <div><h2>Recent Transactions</h2><p>Latest supermarket sales</p></div>
-          <button class="secondary-btn" data-action="go-reports">View reports</button>
+          <div>
+            <h2>Recent Transactions</h2>
+            <p>Latest supermarket sales</p>
+          </div>
+
+          ${currentUser?.role === 'admin'
+            ? '<button class="secondary-btn" data-action="go-reports">View reports</button>'
+            : ''}
         </div>
+
         ${table(
           ['Sale ID', 'Branch', 'Cashier', 'Total', 'Date'],
           recent.map(s => `<tr>
@@ -156,8 +336,12 @@ async function renderDashboard() {
 
       <section class="panel">
         <div class="panel-heading">
-          <div><h2>Low Stock Products</h2><p>Stock level needs attention</p></div>
+          <div>
+            <h2>Low Stock Products</h2>
+            <p>Stock level needs attention</p>
+          </div>
         </div>
+
         ${table(
           ['Product', 'Stock'],
           lowStock.map(p => `<tr>
@@ -165,12 +349,16 @@ async function renderDashboard() {
             <td><span class="status pending">${escapeHTML(p.stock)}</span></td>
           </tr>`).join('')
         )}
-        <button class="secondary-btn" data-action="go-inventory">Manage inventory</button>
+
+        ${currentUser?.role === 'admin'
+          ? '<button class="secondary-btn" data-action="go-inventory">Manage inventory</button>'
+          : ''}
       </section>
     </div>`;
 }
 
 // REPORTS
+
 async function renderReports(filters = {}) {
   const [daily, allSales] = await Promise.all([
     api('/api/reports/daily'),
@@ -184,11 +372,13 @@ async function renderReports(filters = {}) {
   const branches = [...new Set(allRecords.map(s => s.branch).filter(Boolean))];
 
   const params = new URLSearchParams();
+
   if (filters.from) params.set('from', filters.from);
   if (filters.to) params.set('to', filters.to);
   if (filters.branch) params.set('branch', filters.branch);
 
   const query = params.toString();
+
   const result = query
     ? await api(`/api/reports/sales?${query}`)
     : allSales;
@@ -198,9 +388,12 @@ async function renderReports(filters = {}) {
     : (result.sales || []);
 
   const summary = result.summary || {};
+
   const revenue = summary.revenue ??
     records.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+
   const transactions = summary.transactions ?? records.length;
+
   const average = summary.average_basket ??
     (transactions ? Number(revenue) / Number(transactions) : 0);
 
@@ -214,7 +407,10 @@ async function renderReports(filters = {}) {
 
     <section class="panel">
       <div class="panel-heading">
-        <div><h2>Sales Report Filters</h2><p>Filter sales by date and supermarket branch</p></div>
+        <div>
+          <h2>Sales Report Filters</h2>
+          <p>Filter sales by date and supermarket branch</p>
+        </div>
       </div>
 
       <form id="reportsFilter">
@@ -224,15 +420,18 @@ async function renderReports(filters = {}) {
             <input type="date" id="reportFrom" name="from"
               value="${escapeHTML(filters.from || '')}">
           </div>
+
           <div class="field">
             <label for="reportTo">To Date</label>
             <input type="date" id="reportTo" name="to"
               value="${escapeHTML(filters.to || '')}">
           </div>
+
           <div class="field">
             <label for="reportBranch">Branch</label>
             <select id="reportBranch" name="branch">
               <option value="">All branches</option>
+
               ${branches.map(branch => `
                 <option value="${escapeHTML(branch)}"
                   ${filters.branch === branch ? 'selected' : ''}>
@@ -242,6 +441,7 @@ async function renderReports(filters = {}) {
             </select>
           </div>
         </div>
+
         <div class="form-actions">
           <button class="primary-btn" type="submit">Apply Filters</button>
           <button class="secondary-btn" type="button" data-action="reset-reports">Reset</button>
@@ -255,10 +455,14 @@ async function renderReports(filters = {}) {
         <div>
           <h2>Sales History</h2>
           <p>Revenue: ${money(revenue)} | Transactions: ${transactions} | Average basket: ${money(average)}</p>
-          <p>Branch: ${escapeHTML(filters.branch || 'All branches')} |
-             Period: ${escapeHTML(filters.from || 'Beginning')} to ${escapeHTML(filters.to || 'Today')}</p>
+
+          <p>
+            Branch: ${escapeHTML(filters.branch || 'All branches')} |
+            Period: ${escapeHTML(filters.from || 'Beginning')} to ${escapeHTML(filters.to || 'Today')}
+          </p>
         </div>
       </div>
+
       ${table(
         ['Sale ID', 'Branch', 'Cashier', 'Total', 'Date'],
         records.map(s => `<tr>
@@ -273,6 +477,7 @@ async function renderReports(filters = {}) {
 }
 
 // POINT OF SALE
+
 async function renderPOS() {
   products = await api('/api/products');
   customers = await api('/api/customers');
@@ -281,22 +486,33 @@ async function renderPOS() {
     <div class="pos-layout">
       <section class="panel">
         <div class="panel-heading">
-          <div><h2>Product Catalogue</h2><p>Select products to add to the cart</p></div>
+          <div>
+            <h2>Product Catalogue</h2>
+            <p>Select products to add to the cart</p>
+          </div>
         </div>
+
         <div class="toolbar">
           <input id="posSearch" placeholder="Search products...">
         </div>
+
         <div id="productGrid" class="product-grid"></div>
       </section>
 
       <section class="panel">
         <div class="panel-heading">
-          <div><h2>Current Sale</h2><p>Review items before checkout</p></div>
+          <div>
+            <h2>Current Sale</h2>
+            <p>Review items before checkout</p>
+          </div>
         </div>
+
         <div class="field">
           <label for="posCustomer">Loyalty Customer (optional)</label>
+
           <select id="posCustomer">
             <option value="">Walk-in customer</option>
+
             ${customers.map(c => `
               <option value="${c.id}">
                 ${escapeHTML(c.name)} - ${escapeHTML(c.phone)}
@@ -304,11 +520,25 @@ async function renderPOS() {
             `).join('')}
           </select>
         </div>
+
         <div id="cartItems"></div>
-        <div class="cart-total"><span>Total</span><span id="cartTotal">${money(0)}</span></div>
-        <button class="primary-btn" style="width:100%" data-action="checkout">Complete Sale</button>
-        <button class="secondary-btn" style="width:100%;margin-top:8px" data-action="clear-cart">Clear Cart</button>
-        <button class="secondary-btn" style="width:100%;margin-top:8px" data-action="reprint-receipt">Reprint Receipt</button>
+
+        <div class="cart-total">
+          <span>Total</span>
+          <span id="cartTotal">${money(0)}</span>
+        </div>
+
+        <button class="primary-btn" style="width:100%" data-action="checkout">
+          Complete Sale
+        </button>
+
+        <button class="secondary-btn" style="width:100%;margin-top:8px" data-action="clear-cart">
+          Clear Cart
+        </button>
+
+        <button class="secondary-btn" style="width:100%;margin-top:8px" data-action="reprint-receipt">
+          Reprint Receipt
+        </button>
       </section>
     </div>`;
 
@@ -335,9 +565,13 @@ function renderProducts() {
         <h3>${escapeHTML(p.name)}</h3>
         <span class="product-price">${money(p.price)}</span>
         <small>Stock: ${escapeHTML(p.stock)}</small>
+
         <button class="primary-btn" data-action="add-cart" data-id="${p.id}"
-          ${Number(p.stock) <= 0 ? 'disabled' : ''}>Add to cart</button>
-      </div>`).join('') || '<p class="empty">No products found.</p>';
+          ${Number(p.stock) <= 0 ? 'disabled' : ''}>
+          Add to cart
+        </button>
+      </div>
+    `).join('') || '<p class="empty">No products found.</p>';
 }
 
 function renderCart() {
@@ -350,331 +584,382 @@ function renderCart() {
         <strong>${escapeHTML(item.name)}</strong>
         <small>${money(item.price)} × ${item.quantity}</small>
       </div>
+
       <div>
         <button class="secondary-btn" data-action="decrease-cart" data-id="${item.id}">−</button>
         <strong>${money(item.price * item.quantity)}</strong>
         <button class="secondary-btn" data-action="increase-cart" data-id="${item.id}">+</button>
       </div>
-    </div>`).join('') || '<div class="empty">Your cart is empty.</div>';
+    </div>
+  `).join('') || '<div class="empty">Your cart is empty.</div>';
 
-  const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const total = cart.reduce(
+    (sum, item) => sum + item.price * item.quantity,
+    0
+  );
+
   document.getElementById('cartTotal').textContent = money(total);
 }
 
-// RECEIPT
 function renderReceipt(receiptData) {
-  const sale = receiptData.sale || receiptData;
-  const items = sale.items || receiptData.items || [];
+  lastReceipt = receiptData;
 
-  const receiptId = sale.id || sale.saleId || receiptData.saleId || 'N/A';
-  const customer = sale.customer || receiptData.customer || null;
-  const pointsEarned = Number(
-    sale.pointsEarned ?? receiptData.pointsEarned ?? 0
-  );
-  const pointsBalance = sale.pointsBalance ?? receiptData.pointsBalance;
+  const receipt = receiptData.receipt || receiptData;
+  const items = receipt.items || [];
 
-  const receiptHTML = `
-    <section class="panel receipt-panel" id="receiptPrint">
-      <div class="receipt-content">
-        <div class="receipt-header">
-          <h2>FRESHMART SUPERMARKET</h2>
-          <p>OFFICIAL SALES RECEIPT</p>
-          <p>Thank you for shopping with us!</p>
-        </div>
-
-        <div class="receipt-details">
-          <p><strong>Receipt No:</strong> #${escapeHTML(receiptId)}</p>
-          <p><strong>Branch:</strong> ${escapeHTML(sale.branch || '')}</p>
-          <p><strong>Cashier:</strong> ${escapeHTML(sale.cashier || '')}</p>
-          <p><strong>Date:</strong> ${escapeHTML(sale.created_at || sale.createdAt || new Date().toLocaleString())}</p>
-          <p><strong>Customer:</strong> ${escapeHTML(customer?.name || 'Walk-in customer')}</p>
-        </div>
-
-        ${table(
-          ['Item', 'Qty', 'Unit Price', 'Total'],
-          items.map(item => `
+  content.innerHTML = `
+    <div class="receipt-container">
+      <div class="receipt" id="receipt">
+        <h2>FRESHMART</h2>
+        <p class="receipt-center">Supermarket Management System</p>
+        <hr>
+        <p>Receipt No: ${escapeHTML(receipt.receipt_number || receipt.id || '')}</p>
+        <p>Date: ${escapeHTML(receipt.created_at || new Date().toLocaleString())}</p>
+        <p>Cashier: ${escapeHTML(receipt.cashier || currentUser?.username || '')}</p>
+        <p>Branch: ${escapeHTML(receipt.branch || '')}</p>
+        <hr>
+        <table>
+          <thead>
             <tr>
-              <td>${escapeHTML(item.name || item.product_name || item.productName || '')}</td>
-              <td>${escapeHTML(item.quantity)}</td>
-              <td>${money(item.unit_price ?? item.unitPrice ?? 0)}</td>
-              <td>${money(item.line_total ?? item.lineTotal ?? 0)}</td>
+              <th>Item</th>
+              <th>Qty</th>
+              <th>Price</th>
+              <th>Total</th>
             </tr>
-          `).join('')
-        )}
-
-        <div class="receipt-total">
-          <strong>GRAND TOTAL</strong>
-          <strong>${money(sale.total ?? receiptData.total)}</strong>
-        </div>
-
-        ${customer ? `
-          <div class="receipt-loyalty">
-            <p><strong>Loyalty Customer:</strong> ${escapeHTML(customer.name)}</p>
-            <p><strong>Points Earned:</strong> ${pointsEarned}</p>
-            ${pointsBalance !== undefined ? `
-              <p><strong>New Points Balance:</strong> ${escapeHTML(pointsBalance)}</p>
-            ` : ''}
-          </div>
-        ` : '<p class="receipt-loyalty">Register as a loyalty customer to earn points on future purchases.</p>'}
-
-        <div class="receipt-footer">
-          <p>Thank you for choosing FreshMart.</p>
-          <p>Please visit us again!</p>
-        </div>
+          </thead>
+          <tbody>
+            ${items.map(item => `
+              <tr>
+                <td>${escapeHTML(item.product_name || item.name || '')}</td>
+                <td>${Number(item.quantity || 0)}</td>
+                <td>${money(item.unit_price || item.price || 0)}</td>
+                <td>${money(item.subtotal || (Number(item.quantity || 0) * Number(item.unit_price || item.price || 0)))}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+        <hr>
+        <h3>Total: ${money(receipt.total_amount || receipt.total || 0)}</h3>
+        <p>Payment: ${escapeHTML(receipt.payment_method || 'Cash')}</p>
+        <p>Thank you for shopping with us!</p>
       </div>
-
-      <div class="form-actions receipt-actions">
-        <button class="primary-btn" data-action="print-receipt">Print Receipt</button>
-        <button class="secondary-btn" data-action="new-sale">New Sale</button>
+      <div class="receipt-actions">
+        <button class="btn btn-primary" data-action="print-receipt">Print Receipt</button>
+        <button class="btn btn-secondary" data-action="new-sale">New Sale</button>
       </div>
-    </section>`;
-
-  const oldReceipt = document.getElementById('receiptPrint');
-  if (oldReceipt) oldReceipt.remove();
-
-  // Receipt text is escaped with escapeHTML(); numeric values are formatted.
-  // The receipt markup and table headers are fixed application templates.
-  // nosemgrep: typescript.react.security.audit.react-unsanitized-method.react-unsanitized-method
-  content.insertAdjacentHTML('beforeend', receiptHTML);
+    </div>
+  `;
 }
 
 async function checkout() {
   if (!cart.length) {
-    return toast('Add products to the cart first.');
+    toast('Your cart is empty.', 'error');
+    return;
   }
 
-  const branch = document.getElementById('branch').value;
-  const customerId = document.getElementById('posCustomer')?.value;
+  const branch = document.getElementById('branch')?.value || '';
+  const customerId = document.getElementById('posCustomer')?.value || null;
 
-  const saleResult = await api('/api/sales', {
-    method: 'POST',
-    body: JSON.stringify({
-      branch,
-      cashier: 'Cashier 1',
-      customerId: customerId ? Number(customerId) : null,
-      items: cart.map(item => ({
-        productId: item.id,
-        quantity: item.quantity
-      }))
-    })
-  });
+  const saleData = {
+    branch,
+    customer_id: customerId || null,
+    items: cart.map(item => ({
+      product_id: item.product_id || item.id,
+      quantity: Number(item.quantity)
+    }))
+  };
 
-  lastReceipt = saleResult;
-  cart = [];
+  try {
+    const result = await api('/api/sales', {
+      method: 'POST',
+      body: JSON.stringify(saleData)
+    });
 
-  toast('Sale completed successfully.');
-
-  await renderPOS();
-
-  if (lastReceipt) {
-    renderReceipt(lastReceipt);
-  }
-
-  if (customerId) {
-    const earned = saleResult.pointsEarned ??
-      saleResult.sale?.pointsEarned ?? 0;
-    toast(`Sale completed. ${earned} loyalty points earned.`);
+    cart = [];
+    toast('Sale completed successfully.', 'success');
+    renderReceipt(result);
+  } catch (error) {
+    showError(error);
   }
 }
 
 async function reprintReceipt() {
-  const saleId = prompt('Enter the sale ID to reprint its receipt:');
-  if (!saleId) return;
+  const receiptNumber = document.getElementById('receiptNumber')?.value?.trim();
 
-  if (!/^\d+$/.test(saleId.trim())) {
-    return toast('Enter a valid numeric sale ID.');
+  if (!receiptNumber) {
+    toast('Enter a receipt number.', 'error');
+    return;
   }
 
-  const result = await api(`/api/sales/${Number(saleId)}`);
-  lastReceipt = result;
-
-  renderReceipt(result);
-  toast('Receipt loaded. Select Print Receipt to print it.');
+  try {
+    const result = await api(`/api/sales/${encodeURIComponent(receiptNumber)}`);
+    renderReceipt(result);
+  } catch (error) {
+    showError(error);
+  }
 }
 
-function printArea(elementId) {
-  const element = document.getElementById(elementId);
-  if (!element) return toast('Nothing to print.');
+function printArea(elementId = 'receipt') {
+  const area = document.getElementById(elementId);
 
-  document.querySelectorAll('.print-target').forEach(el => {
-    el.classList.remove('print-target');
-  });
+  if (!area) {
+    toast('Nothing to print.', 'error');
+    return;
+  }
 
-  element.classList.add('print-target');
-  document.body.classList.add('print-mode');
+  const printWindow = window.open('', '_blank', 'width=800,height=700');
 
-  window.onafterprint = () => {
-    document.body.classList.remove('print-mode');
-    element.classList.remove('print-target');
-    window.onafterprint = null;
-  };
+  if (!printWindow) {
+    toast('Please allow pop-ups to print.', 'error');
+    return;
+  }
 
-  window.print();
+  printWindow.document.write(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>FreshMart Print</title>
+      <style>
+        body { font-family: Arial, sans-serif; padding: 20px; color: #000; }
+        .receipt { max-width: 420px; margin: auto; }
+        .receipt-center { text-align: center; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+        th, td { padding: 7px 4px; border-bottom: 1px solid #ddd; text-align: left; }
+        h2, h3 { text-align: center; }
+        @media print { body { padding: 0; } }
+      </style>
+    </head>
+    <body>${area.innerHTML}</body>
+    </html>
+  `);
+
+  printWindow.document.close();
+  printWindow.focus();
+  printWindow.print();
 }
 
-// INVENTORY
 async function renderInventory() {
-  products = await api('/api/products');
+  try {
+    const [productsResult, archivedResult] = await Promise.all([
+      api('/api/products'),
+      api('/api/products/archived')
+    ]);
 
-  content.innerHTML = `
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Add New Product</h2><p>Register a product in the catalogue</p></div>
-      </div>
-      <form id="productForm">
-        <div class="form-grid">
-          <div class="field"><label>SKU</label><input name="sku" required></div>
-          <div class="field"><label>Product Name</label><input name="name" required></div>
-          <div class="field"><label>Category</label><input name="category" required></div>
-          <div class="field"><label>Price (RWF)</label><input name="price" type="number" min="0" step="1" required></div>
-          <div class="field"><label>Initial Stock</label><input name="stock" type="number" min="0" required></div>
+    const productsList = productsResult.products || productsResult;
+    const archivedList = archivedResult.products || archivedResult;
+
+    content.innerHTML = `
+      <div class="page-section">
+        <div class="section-header">
+          <h2>Inventory Management</h2>
+          <button class="btn btn-primary" data-action="reset-product-form">Add Product</button>
         </div>
-        <div class="form-actions"><button class="primary-btn">Add Product</button></div>
-      </form>
-    </section>
 
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Product Inventory</h2><p>Current product and stock records</p></div>
+        <div class="form-card" id="productFormCard">
+          <h3 id="productFormTitle">Add Product</h3>
+          <form id="productForm">
+            <input type="hidden" name="id" id="productId">
+            <div class="form-grid">
+              <label>Product Name
+                <input name="name" id="productName" required>
+              </label>
+              <label>Category
+                <input name="category" id="productCategory">
+              </label>
+              <label>Barcode
+                <input name="barcode" id="productBarcode">
+              </label>
+              <label>Cost Price
+                <input type="number" name="cost_price" id="productCost" min="0" step="0.01" required>
+              </label>
+              <label>Selling Price
+                <input type="number" name="selling_price" id="productPrice" min="0" step="0.01" required>
+              </label>
+              <label>Quantity
+                <input type="number" name="quantity" id="productQuantity" min="0" step="1" required>
+              </label>
+              <label>Minimum Stock
+                <input type="number" name="min_stock" id="productMinStock" min="0" step="1" value="5">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Save Product</button>
+              <button type="button" class="btn btn-secondary" data-action="reset-product-form">Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <h3>Active Products</h3>
+        <div class="table-responsive">
+          ${table(
+            ['ID', 'Product', 'Category', 'Barcode', 'Cost Price', 'Selling Price', 'Quantity', 'Actions'],
+            productsList.map(product => [
+              product.id,
+              escapeHTML(product.name),
+              escapeHTML(product.category || ''),
+              escapeHTML(product.barcode || ''),
+              money(product.cost_price),
+              money(product.selling_price),
+              product.quantity,
+              `<button class="btn btn-sm btn-secondary" data-action="edit-product" data-id="${product.id}">Edit</button>
+               <button class="btn btn-sm btn-danger" data-action="archive-product" data-id="${product.id}">Archive</button>
+               <button class="btn btn-sm btn-secondary" data-action="adjust-stock" data-id="${product.id}">Adjust Stock</button>`
+            ])
+          )}
+        </div>
+
+        <h3>Archived Products</h3>
+        <div class="table-responsive">
+          ${table(
+            ['ID', 'Product', 'Category', 'Quantity', 'Actions'],
+            archivedList.map(product => [
+              product.id,
+              escapeHTML(product.name),
+              escapeHTML(product.category || ''),
+              product.quantity,
+              `<button class="btn btn-sm btn-primary" data-action="restore-product" data-id="${product.id}">Restore</button>`
+            ])
+          )}
+        </div>
       </div>
-      <div class="toolbar"><input id="inventorySearch" placeholder="Search inventory..."></div>
-      <div id="inventoryTable"></div>
-    </section>`;
-
-  renderInventoryTable();
-  document.getElementById('inventorySearch').addEventListener('input', renderInventoryTable);
+    `;
+  } catch (error) {
+    showError(error);
+  }
 }
 
-function renderInventoryTable() {
-  const search = document.getElementById('inventorySearch').value.toLowerCase();
+function resetProductForm() {
+  const form = document.getElementById('productForm');
+  if (form) form.reset();
 
-  const rows = products.filter(p =>
-    String(p.name).toLowerCase().includes(search) ||
-    String(p.sku).toLowerCase().includes(search)
-  ).map(p => `<tr>
-    <td>${escapeHTML(p.sku)}</td>
-    <td>${escapeHTML(p.name)}</td>
-    <td>${escapeHTML(p.category)}</td>
-    <td>${money(p.price)}</td>
-    <td>${escapeHTML(p.stock)}</td>
-    <td><button class="secondary-btn" data-action="adjust-stock" data-id="${p.id}">Update stock</button></td>
-  </tr>`).join('');
+  const idField = document.getElementById('productId');
+  if (idField) idField.value = '';
 
-  document.getElementById('inventoryTable').innerHTML =
-    table(['SKU', 'Product', 'Category', 'Price', 'Stock', 'Action'], rows);
+  const title = document.getElementById('productFormTitle');
+  if (title) title.textContent = 'Add Product';
 }
 
-// SUPPLIER ORDERS
 async function renderOrders() {
-  const [orderData, supplierData, productData] = await Promise.all([
-    api('/api/supplier-orders'),
-    api('/api/suppliers'),
-    api('/api/products')
-  ]);
+  try {
+    const [ordersResult, suppliersResult] = await Promise.all([
+      api('/api/supplier-orders'),
+      api('/api/suppliers')
+    ]);
 
-  suppliers = Array.isArray(supplierData) ? supplierData : supplierData.suppliers || [];
-  products = Array.isArray(productData) ? productData : productData.products || [];
-  const orders = Array.isArray(orderData) ? orderData : orderData.orders || [];
+    const orders = ordersResult.orders || ordersResult;
+    const suppliers = suppliersResult.suppliers || suppliersResult;
 
-  content.innerHTML = `
-    <div class="content-grid">
-      <section class="panel">
-        <div class="panel-heading">
-          <div><h2>Add Supplier</h2><p>Register a supplier</p></div>
+    content.innerHTML = `
+      <div class="page-section">
+        <h2>Supplier Orders</h2>
+
+        <div class="form-card">
+          <h3>Create Supplier Order</h3>
+          <form id="orderForm">
+            <div class="form-grid">
+              <label>Supplier
+                <select name="supplier_id" required>
+                  <option value="">Select Supplier</option>
+                  ${suppliers.map(supplier => `
+                    <option value="${supplier.id}">${escapeHTML(supplier.name)}</option>
+                  `).join('')}
+                </select>
+              </label>
+              <label>Product
+                <select name="product_id" required>
+                  <option value="">Select Product</option>
+                  ${(products || []).map(product => `
+                    <option value="${product.id}">${escapeHTML(product.name)}</option>
+                  `).join('')}
+                </select>
+              </label>
+              <label>Quantity
+                <input type="number" name="quantity" min="1" required>
+              </label>
+              <label>Unit Cost
+                <input type="number" name="unit_cost" min="0" step="0.01" required>
+              </label>
+            </div>
+            <button class="btn btn-primary" type="submit">Create Order</button>
+          </form>
         </div>
-        <form id="supplierForm">
-          <div class="field"><label>Supplier Name</label><input name="name" required></div>
-          <div class="field"><label>Phone</label><input name="phone"></div>
-          <div class="field"><label>Email</label><input name="email" type="email"></div>
-          <div class="field"><label>Address</label><input name="address"></div>
-          <div class="form-actions"><button class="primary-btn">Save Supplier</button></div>
-        </form>
-      </section>
 
-      <section class="panel">
-        <div class="panel-heading">
-          <div><h2>Create Supplier Order</h2><p>Order products for your inventory</p></div>
-        </div>
-        <form id="orderForm">
-          <div class="field"><label>Supplier</label>
-            <select name="supplierId" required>
-              <option value="">Choose supplier</option>
-              ${suppliers.map(s => `<option value="${s.id}">${escapeHTML(s.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Product</label>
-            <select name="productId" required>
-              <option value="">Choose product</option>
-              ${products.map(p => `<option value="${p.id}">${escapeHTML(p.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Quantity</label><input name="quantity" type="number" min="1" required></div>
-          <div class="field"><label>Unit Cost (RWF)</label><input name="unitCost" type="number" min="0" step="1" required></div>
-          <div class="form-actions"><button class="primary-btn">Create Order</button></div>
-        </form>
-      </section>
-    </div>
-
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Supplier Orders</h2><p>Track and receive orders</p></div>
+        <h3>Order History</h3>
+        ${table(
+          ['Order ID', 'Supplier', 'Product', 'Quantity', 'Unit Cost', 'Status', 'Date', 'Actions'],
+          orders.map(order => [
+            order.id,
+            escapeHTML(order.supplier_name || ''),
+            escapeHTML(order.product_name || ''),
+            order.quantity,
+            money(order.unit_cost),
+            escapeHTML(order.status || ''),
+            escapeHTML(order.created_at || ''),
+            order.status !== 'received'
+              ? `<button class="btn btn-sm btn-primary" data-action="receive-order" data-id="${order.id}">Receive</button>`
+              : 'Received'
+          ])
+        )}
       </div>
-      ${table(
-        ['Order ID', 'Supplier', 'Total', 'Status', 'Date', 'Action'],
-        orders.map(o => `<tr>
-          <td>#${o.id}</td>
-          <td>${escapeHTML(o.supplier_name || o.supplier || '')}</td>
-          <td>${money(o.total)}</td>
-          <td><span class="status ${o.status === 'Pending' ? 'pending' : ''}">${escapeHTML(o.status)}</span></td>
-          <td>${escapeHTML(o.created_at || '')}</td>
-          <td>${o.status === 'Pending'
-            ? `<button class="primary-btn" data-action="receive-order" data-id="${o.id}">Receive</button>`
-            : '—'}</td>
-        </tr>`).join('')
-      )}
-    </section>`;
+    `;
+  } catch (error) {
+    showError(error);
+  }
 }
 
-// LOYALTY CUSTOMERS
 async function renderCustomers() {
-  const result = await api('/api/customers');
-  customers = Array.isArray(result) ? result : result.customers || [];
+  try {
+    const result = await api('/api/customers');
+    const customersList = result.customers || result;
 
-  content.innerHTML = `
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Register Customer</h2><p>Add a loyalty customer</p></div>
-      </div>
-      <form id="customerForm">
-        <div class="form-grid">
-          <div class="field"><label>Full Name</label><input name="name" required></div>
-          <div class="field"><label>Phone Number</label><input name="phone" required></div>
-          <div class="field"><label>Email</label><input name="email" type="email"></div>
+    content.innerHTML = `
+      <div class="page-section">
+        <div class="section-header">
+          <h2>Customers & Loyalty</h2>
         </div>
-        <div class="form-actions"><button class="primary-btn">Register Customer</button></div>
-      </form>
-    </section>
 
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Loyalty Customer Directory</h2><p>Customer contact details and points</p></div>
+        <div class="form-card">
+          <h3>Register Customer</h3>
+          <form id="customerForm">
+            <div class="form-grid">
+              <label>Full Name
+                <input name="name" required>
+              </label>
+              <label>Phone Number
+                <input name="phone" required>
+              </label>
+              <label>Email
+                <input name="email" type="email">
+              </label>
+            </div>
+            <button class="btn btn-primary" type="submit">Register Customer</button>
+          </form>
+        </div>
+
+        <h3>Customer List</h3>
+        ${table(
+          ['ID', 'Name', 'Phone', 'Email', 'Loyalty Points', 'Actions'],
+          customersList.map(customer => [
+            customer.id,
+            escapeHTML(customer.name),
+            escapeHTML(customer.phone || ''),
+            escapeHTML(customer.email || ''),
+            customer.points || 0,
+            `<button class="btn btn-sm btn-secondary" data-action="update-points" data-id="${customer.id}">Update Points</button>`
+          ])
+        )}
       </div>
-      ${table(
-        ['Customer', 'Phone', 'Email', 'Points', 'Action'],
-        customers.map(c => `<tr>
-          <td>${escapeHTML(c.name)}</td>
-          <td>${escapeHTML(c.phone)}</td>
-          <td>${escapeHTML(c.email || '—')}</td>
-          <td><strong>${c.points || 0}</strong></td>
-          <td><button class="secondary-btn" data-action="update-points" data-id="${c.id}">Update points</button></td>
-        </tr>`).join('')
-      )}
-    </section>`;
+    `;
+  } catch (error) {
+    showError(error);
+  }
 }
 
 // NAVIGATION
 document.querySelectorAll('.nav-item').forEach(button => {
-  button.addEventListener('click', () => setPage(button.dataset.page));
+  button.addEventListener('click', () => {
+    setPage(button.dataset.page);
+  });
 });
 
 // BUTTON ACTIONS
@@ -683,231 +968,296 @@ content.addEventListener('click', async event => {
   if (!button) return;
 
   const action = button.dataset.action;
-  const id = Number(button.dataset.id);
+  const id = button.dataset.id;
 
   try {
-    if (action === 'go-reports') return setPage('reports');
-    if (action === 'go-inventory') return setPage('inventory');
+    switch (action) {
+      case 'go-reports':
+        setPage('reports');
+        break;
 
-    if (action === 'add-cart') {
-      const product = products.find(p => Number(p.id) === id);
-      if (!product) return;
+      case 'go-inventory':
+        setPage('inventory');
+        break;
 
-      const existing = cart.find(item => item.id === id);
-
-      if (existing) {
-        if (existing.quantity >= Number(product.stock)) {
-          return toast('Not enough stock.');
-        }
-        existing.quantity++;
-      } else {
-        cart.push({
-          id,
-          name: product.name,
-          price: Number(product.price),
-          quantity: 1
-        });
+      case 'add-cart': {
+        const product = products.find(item => String(item.id) === String(id));
+        if (product) addToCart(product);
+        break;
       }
 
-      renderCart();
-    }
+      case 'increase-cart':
+        updateCartQuantity(id, 1);
+        break;
 
-    if (action === 'increase-cart') {
-      const item = cart.find(p => p.id === id);
-      const product = products.find(p => Number(p.id) === id);
+      case 'decrease-cart':
+        updateCartQuantity(id, -1);
+        break;
 
-      if (item && product && item.quantity < Number(product.stock)) {
-        item.quantity++;
-      } else {
-        toast('Not enough stock.');
-      }
+      case 'clear-cart':
+        cart = [];
+        renderCart();
+        break;
 
-      renderCart();
-    }
-
-    if (action === 'decrease-cart') {
-      const item = cart.find(p => p.id === id);
-
-      if (item) {
-        item.quantity--;
-        if (item.quantity <= 0) {
-          cart = cart.filter(p => p.id !== id);
-        }
-      }
-
-      renderCart();
-    }
-
-    if (action === 'clear-cart') {
-      cart = [];
-      renderCart();
-    }
-
-    if (action === 'checkout') {
-      button.disabled = true;
-      button.textContent = 'Processing...';
-
-      try {
+      case 'checkout':
+        button.disabled = true;
+        button.textContent = 'Processing...';
         await checkout();
-      } finally {
-        button.disabled = false;
-        button.textContent = 'Complete Sale';
-      }
-    }
+        break;
 
-    if (action === 'print-receipt') {
-      printArea('receiptPrint');
-    }
+      case 'print-receipt':
+        printArea('receipt');
+        break;
 
-    if (action === 'reprint-receipt') {
-      await reprintReceipt();
-    }
+      case 'reprint-receipt':
+        await reprintReceipt();
+        break;
 
-    if (action === 'new-sale') {
-      lastReceipt = null;
-      cart = [];
-      await renderPOS();
-      toast('Ready for a new sale.');
-    }
+      case 'new-sale':
+        cart = [];
+        setPage('pos');
+        break;
 
-    if (action === 'print-report') {
-      printArea('salesReportPrint');
-    }
+      case 'print-report':
+        printArea('pageContent');
+        break;
 
-    if (action === 'reset-reports') {
-      await renderReports();
-    }
+      case 'reset-reports':
+        setPage('reports');
+        break;
 
-    if (action === 'adjust-stock') {
-      const product = products.find(p => Number(p.id) === id);
-      if (!product) return;
+      case 'edit-product': {
+        const result = await api(`/api/products/${id}`);
+        const product = result.product || result;
 
-      const newStock = prompt(
-        `Enter the new stock quantity for ${product.name}:`,
-        product.stock
-      );
+        setPage('inventory');
 
-      if (newStock === null) return;
+        setTimeout(() => {
+          document.getElementById('productId').value = product.id;
+          document.getElementById('productName').value = product.name || '';
+          document.getElementById('productCategory').value = product.category || '';
+          document.getElementById('productBarcode').value = product.barcode || '';
+          document.getElementById('productCost').value = product.cost_price || 0;
+          document.getElementById('productPrice').value = product.selling_price || 0;
+          document.getElementById('productQuantity').value = product.quantity || 0;
+          document.getElementById('productMinStock').value = product.min_stock || 5;
 
-      if (!Number.isInteger(Number(newStock)) || Number(newStock) < 0) {
-        return toast('Enter a valid non-negative stock quantity.');
-      }
-
-      await api(`/api/products/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ stock: Number(newStock) })
-      });
-
-      toast('Stock updated.');
-      await renderInventory();
-    }
-
-    if (action === 'receive-order') {
-      if (!confirm('Confirm that this supplier order has been received?')) return;
-
-      await api(`/api/supplier-orders/${id}/receive`, { method: 'PATCH' });
-      toast('Order received. Inventory updated.');
-      await renderOrders();
-    }
-
-    if (action === 'update-points') {
-      const customer = customers.find(c => Number(c.id) === id);
-      if (!customer) return;
-
-      const points = prompt(
-        `Enter the new loyalty points for ${customer.name}:`,
-        customer.points
-      );
-
-      if (points === null) return;
-
-      if (!Number.isInteger(Number(points)) || Number(points) < 0) {
-        return toast('Enter a valid non-negative points value.');
+          const title = document.getElementById('productFormTitle');
+          if (title) title.textContent = 'Edit Product';
+        }, 300);
+        break;
       }
 
-      await api(`/api/customers/${id}/points`, {
-        method: 'PATCH',
-        body: JSON.stringify({ points: Number(points) })
-      });
+      case 'archive-product':
+        if (confirm('Are you sure you want to archive this product?')) {
+          await api(`/api/products/${id}/archive`, { method: 'PATCH' });
+          toast('Product archived successfully.', 'success');
+          await renderInventory();
+        }
+        break;
 
-      toast('Loyalty points updated.');
-      await renderCustomers();
+      case 'restore-product':
+        if (confirm('Restore this product?')) {
+          await api(`/api/products/${id}/restore`, { method: 'PATCH' });
+          toast('Product restored successfully.', 'success');
+          await renderInventory();
+        }
+        break;
+
+      case 'adjust-stock': {
+        const quantity = prompt('Enter the new stock quantity:');
+        if (quantity === null) break;
+
+        const newQuantity = Number(quantity);
+        if (!Number.isInteger(newQuantity) || newQuantity < 0) {
+          toast('Enter a valid non-negative whole number.', 'error');
+          break;
+        }
+
+        await api(`/api/products/${id}/stock`, {
+          method: 'PATCH',
+          body: JSON.stringify({ quantity: newQuantity })
+        });
+
+        toast('Stock updated successfully.', 'success');
+        await renderInventory();
+        break;
+      }
+
+      case 'receive-order':
+        if (confirm('Mark this supplier order as received?')) {
+          await api(`/api/supplier-orders/${id}/receive`, {
+            method: 'PATCH'
+          });
+          toast('Order marked as received.', 'success');
+          await renderOrders();
+        }
+        break;
+
+      case 'update-points': {
+        const points = prompt('Enter the number of loyalty points to add:');
+        if (points === null) break;
+
+        const amount = Number(points);
+        if (!Number.isInteger(amount) || amount < 0) {
+          toast('Enter a valid non-negative whole number.', 'error');
+          break;
+        }
+
+        await api(`/api/customers/${id}/points`, {
+          method: 'PATCH',
+          body: JSON.stringify({ points: amount })
+        });
+
+        toast('Customer points updated.', 'success');
+        await renderCustomers();
+        break;
+      }
+
+      case 'reset-product-form':
+        resetProductForm();
+        break;
+
+      default:
+        console.warn('Unknown action:', action);
     }
   } catch (error) {
-    toast(error.message);
+    showError(error);
+  } finally {
+    if (action === 'checkout') {
+      button.disabled = false;
+      button.textContent = 'Checkout';
+    }
   }
 });
 
 // FORM SUBMISSIONS
 content.addEventListener('submit', async event => {
+  const form = event.target.closest('form');
+  if (!form) return;
+
   event.preventDefault();
 
-  const form = event.target;
-  const values = Object.fromEntries(new FormData(form).entries());
+  const formData = new FormData(form);
+  const values = Object.fromEntries(formData.entries());
 
   try {
-    if (form.id === 'reportsFilter') {
-      if (values.from && values.to && values.from > values.to) {
-        return toast('The start date cannot be after the end date.');
+    // LOGIN
+    if (form.id === 'loginForm') {
+      const submitButton = form.querySelector('button[type="submit"]');
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.textContent = 'Signing in...';
       }
 
-      await renderReports(values);
+      try {
+        await login(values.username.trim(), values.password);
+      } catch (error) {
+        const errorBox = document.getElementById('loginError');
+        if (errorBox) {
+          errorBox.textContent = error.message || 'Login failed.';
+          errorBox.hidden = false;
+        } else {
+          showError(error);
+        }
+
+        if (submitButton) {
+          submitButton.disabled = false;
+          submitButton.textContent = 'Sign In';
+        }
+      }
+      return;
     }
 
+    // REPORT FILTER
+    if (form.id === 'reportsFilter') {
+      const params = new URLSearchParams();
+
+      if (values.start_date) params.set('start_date', values.start_date);
+      if (values.end_date) params.set('end_date', values.end_date);
+
+      const result = await api(`/api/reports?${params.toString()}`);
+      renderReports(result);
+      return;
+    }
+
+    // PRODUCT FORM
     if (form.id === 'productForm') {
-      await api('/api/products', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...values,
-          price: Number(values.price),
-          stock: Number(values.stock)
-        })
-      });
+      const productId = values.id;
+      delete values.id;
 
-      toast('Product added successfully.');
+      const payload = {
+        ...values,
+        cost_price: Number(values.cost_price),
+        selling_price: Number(values.selling_price),
+        quantity: Number(values.quantity),
+        min_stock: Number(values.min_stock || 0)
+      };
+
+      if (productId) {
+        await api(`/api/products/${productId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload)
+        });
+        toast('Product updated successfully.', 'success');
+      } else {
+        await api('/api/products', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        toast('Product added successfully.', 'success');
+      }
+
       await renderInventory();
+      return;
     }
 
+    // SUPPLIER FORM
     if (form.id === 'supplierForm') {
       await api('/api/suppliers', {
         method: 'POST',
         body: JSON.stringify(values)
       });
 
-      toast('Supplier registered.');
-      await renderOrders();
+      toast('Supplier added successfully.', 'success');
+      await renderSuppliers();
+      return;
     }
 
+    // SUPPLIER ORDER FORM
     if (form.id === 'orderForm') {
+      const payload = {
+        supplier_id: Number(values.supplier_id),
+        product_id: Number(values.product_id),
+        quantity: Number(values.quantity),
+        unit_cost: Number(values.unit_cost)
+      };
+
       await api('/api/supplier-orders', {
         method: 'POST',
-        body: JSON.stringify({
-          supplierId: Number(values.supplierId),
-          items: [{
-            productId: Number(values.productId),
-            quantity: Number(values.quantity),
-            unitCost: Number(values.unitCost)
-          }]
-        })
+        body: JSON.stringify(payload)
       });
 
-      toast('Supplier order created.');
+      toast('Supplier order created.', 'success');
       await renderOrders();
+      return;
     }
 
+    // CUSTOMER FORM
     if (form.id === 'customerForm') {
       await api('/api/customers', {
         method: 'POST',
         body: JSON.stringify(values)
       });
 
-      toast('Customer registered.');
+      toast('Customer registered successfully.', 'success');
       await renderCustomers();
+      return;
     }
   } catch (error) {
-    toast(error.message);
+    showError(error);
   }
 });
 
-// INITIAL PAGE
-setPage('dashboard');
+// START APPLICATION
+initializeApp();
